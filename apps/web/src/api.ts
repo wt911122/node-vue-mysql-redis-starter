@@ -8,9 +8,16 @@ export type Todo = {
   updatedAt: string;
 };
 
+export type AuthUser = {
+  id: number;
+  account: string;
+  createdAt?: string;
+};
+
 const apiClient = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL ?? "/api",
   timeout: 10000,
+  withCredentials: true,
 });
 
 export async function fetchTodos() {
@@ -33,4 +40,29 @@ export async function updateTodo(todo: Todo) {
 
 export async function deleteTodo(id: number) {
   await apiClient.delete(`/v1/todos/${id}`);
+}
+
+export async function register(account: string, password: string) {
+  const response = await apiClient.post<{ data: AuthUser }>("/v1/auth/register", {
+    account,
+    password,
+  });
+  return response.data.data;
+}
+
+export async function login(account: string, password: string) {
+  const response = await apiClient.post<{ data: AuthUser }>("/v1/auth/login", {
+    account,
+    password,
+  });
+  return response.data.data;
+}
+
+export async function logout() {
+  await apiClient.post("/v1/auth/logout");
+}
+
+export async function getMe() {
+  const response = await apiClient.get<{ data: AuthUser }>("/v1/auth/me");
+  return response.data.data;
 }

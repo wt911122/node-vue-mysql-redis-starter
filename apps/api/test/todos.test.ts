@@ -5,6 +5,7 @@ const { prismaMock, redisMock } = vi.hoisted(() => ({
   prismaMock: {
     todo: {
       findMany: vi.fn(),
+      findFirst: vi.fn(),
       findUnique: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
@@ -22,6 +23,13 @@ const { prismaMock, redisMock } = vi.hoisted(() => ({
 
 vi.mock("../src/lib/prisma", () => ({ prisma: prismaMock }));
 vi.mock("../src/lib/redis", () => ({ redis: redisMock }));
+vi.mock("../src/middlewares/requireAuth", () => ({
+  requireAuth: (req: { session?: { userId?: number } }, _res: unknown, next: () => void) => {
+    req.session = req.session ?? {};
+    req.session.userId = 1;
+    next();
+  },
+}));
 
 import { app } from "../src/app";
 
@@ -39,6 +47,7 @@ describe("Todo routes", () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ data: cached, source: "cache" });
     expect(prismaMock.todo.findMany).not.toHaveBeenCalled();
+    expect(redisMock.get).toHaveBeenCalledWith("todo:list:user:1");
   });
 
   it("GET /api/v1/todos returns db result and caches it", async () => {
@@ -50,7 +59,16 @@ describe("Todo routes", () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ data: todos, source: "db" });
-    expect(redisMock.set).toHaveBeenCalled();
+    expect(prismaMock.todo.findMany).toHaveBeenCalledWith({
+      where: { userId: 1 },
+      orderBy: { createdAt: "desc" },
+    });
+    expect(redisMock.set).toHaveBeenCalledWith(
+      "todo:list:user:1",
+      JSON.stringify(todos),
+      "EX",
+      expect.any(Number),
+    );
   });
 
   it("GET /api/v1/todos/:id returns 400 for invalid id", async () => {
@@ -62,7 +80,7 @@ describe("Todo routes", () => {
 
   it("GET /api/v1/todos/:id returns 404 when missing", async () => {
     redisMock.get.mockResolvedValueOnce(null);
-    prismaMock.todo.findUnique.mockResolvedValueOnce(null);
+    prismaMock.todo.findFirst.mockResolvedValueOnce(null);
 
     const response = await request(app).get("/api/v1/todos/99");
 
@@ -78,7 +96,10 @@ describe("Todo routes", () => {
 
     expect(response.status).toBe(201);
     expect(response.body).toEqual({ data: created });
-    expect(redisMock.del).toHaveBeenCalledWith("todo:list:all");
+    expect(prismaMock.todo.create).toHaveBeenCalledWith({
+      data: { title: "new", userId: 1 },
+    });
+    expect(redisMock.del).toHaveBeenCalledWith("todo:list:user:1");
   });
 
   it("POST /api/v1/todos returns 400 for empty title", async () => {
@@ -90,6 +111,7 @@ describe("Todo routes", () => {
 
   it("PUT /api/v1/todos/:id updates todo and clears related cache", async () => {
     const updated = { id: 4, title: "updated", completed: true };
+    prismaMock.todo.findFirst.mockResolvedValueOnce(updated);
     prismaMock.todo.update.mockResolvedValueOnce(updated);
 
     const response = await request(app)
@@ -98,15 +120,18 @@ describe("Todo routes", () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ data: updated });
-    expect(redisMock.del).toHaveBeenCalledWith("todo:list:all", "todo:detail:4");
+    expect(prismaMock.todo.findFirst).toHaveBeenCalledWith({ where: { id: 4, userId: 1 } });
+    expect(redisMock.del).toHaveBeenCalledWith("todo:list:user:1", "todo:detail:user:1:4");
   });
 
   it("DELETE /api/v1/todos/:id returns 204 and clears cache", async () => {
+    prismaMock.todo.findFirst.mockResolvedValueOnce({ id: 5, title: "x", completed: false });
     prismaMock.todo.delete.mockResolvedValueOnce({ id: 5 });
 
     const response = await request(app).delete("/api/v1/todos/5");
 
     expect(response.status).toBe(204);
-    expect(redisMock.del).toHaveBeenCalledWith("todo:list:all", "todo:detail:5");
+    expect(prismaMock.todo.findFirst).toHaveBeenCalledWith({ where: { id: 5, userId: 1 } });
+    expect(redisMock.del).toHaveBeenCalledWith("todo:list:user:1", "todo:detail:user:1:5");
   });
 });

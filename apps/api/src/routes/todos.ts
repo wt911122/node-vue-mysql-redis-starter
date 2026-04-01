@@ -16,21 +16,28 @@ const todoUpdateSchema = z.object({
   completed: z.boolean().optional(),
 });
 
-function todoDetailKey(id: number) {
-  return `todo:detail:${id}`;
+function userTodoListKey(userId: number) {
+  return `todo:list:user:${userId}`;
 }
 
-const todoListKey = "todo:list:all";
+function userTodoDetailKey(userId: number, id: number) {
+  return `todo:detail:user:${userId}:${id}`;
+}
 
-todosRouter.get("/", async (_req, res, next) => {
+todosRouter.get("/", async (req, res, next) => {
   try {
-    const cached = await redis.get(todoListKey);
+    const userId = req.session.userId!;
+    const listKey = userTodoListKey(userId);
+    const cached = await redis.get(listKey);
     if (cached) {
       return res.json({ data: JSON.parse(cached), source: "cache" });
     }
 
-    const todos = await prisma.todo.findMany({ orderBy: { createdAt: "desc" } });
-    await redis.set(todoListKey, JSON.stringify(todos), "EX", config.cacheTtlSeconds);
+    const todos = await prisma.todo.findMany({
+      where: { userId },
+      orderBy: { createdAt: "desc" },
+    });
+    await redis.set(listKey, JSON.stringify(todos), "EX", config.cacheTtlSeconds);
     return res.json({ data: todos, source: "db" });
   } catch (error) {
     return next(error);
@@ -44,13 +51,14 @@ todosRouter.get("/:id", async (req, res, next) => {
       return res.status(400).json({ message: "Invalid id" });
     }
 
-    const key = todoDetailKey(id);
+    const userId = req.session.userId!;
+    const key = userTodoDetailKey(userId, id);
     const cached = await redis.get(key);
     if (cached) {
       return res.json({ data: JSON.parse(cached), source: "cache" });
     }
 
-    const todo = await prisma.todo.findUnique({ where: { id } });
+    const todo = await prisma.todo.findFirst({ where: { id, userId } });
     if (!todo) {
       return res.status(404).json({ message: "Todo not found" });
     }
@@ -64,9 +72,10 @@ todosRouter.get("/:id", async (req, res, next) => {
 
 todosRouter.post("/", async (req, res, next) => {
   try {
+    const userId = req.session.userId!;
     const body = todoCreateSchema.parse(req.body);
-    const todo = await prisma.todo.create({ data: body });
-    await redis.del(todoListKey);
+    const todo = await prisma.todo.create({ data: { ...body, userId } });
+    await redis.del(userTodoListKey(userId));
     return res.status(201).json({ data: todo });
   } catch (error) {
     return next(error);
@@ -80,9 +89,14 @@ todosRouter.put("/:id", async (req, res, next) => {
       return res.status(400).json({ message: "Invalid id" });
     }
 
+    const userId = req.session.userId!;
     const body = todoUpdateSchema.parse(req.body);
+    const existing = await prisma.todo.findFirst({ where: { id, userId } });
+    if (!existing) {
+      return res.status(404).json({ message: "Todo not found" });
+    }
     const todo = await prisma.todo.update({ where: { id }, data: body });
-    await redis.del(todoListKey, todoDetailKey(id));
+    await redis.del(userTodoListKey(userId), userTodoDetailKey(userId, id));
     return res.json({ data: todo });
   } catch (error) {
     return next(error);
@@ -96,8 +110,13 @@ todosRouter.delete("/:id", async (req, res, next) => {
       return res.status(400).json({ message: "Invalid id" });
     }
 
+    const userId = req.session.userId!;
+    const existing = await prisma.todo.findFirst({ where: { id, userId } });
+    if (!existing) {
+      return res.status(404).json({ message: "Todo not found" });
+    }
     await prisma.todo.delete({ where: { id } });
-    await redis.del(todoListKey, todoDetailKey(id));
+    await redis.del(userTodoListKey(userId), userTodoDetailKey(userId, id));
     return res.status(204).send();
   } catch (error) {
     return next(error);
