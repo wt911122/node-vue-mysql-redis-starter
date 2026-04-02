@@ -4,4 +4,5 @@ dist
 coverage
 .env
 .env.local
+.env.prod
 apps/api/prisma/migrations
